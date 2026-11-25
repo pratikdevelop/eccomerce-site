@@ -1,0 +1,273 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Entity Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.uid is string
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCartItem(data) {
+      return data.userId is string
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.productId is string
+        && data.productId.size() >= 1
+        && data.productId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 80
+        && data.price is number
+        && data.price >= 0
+        && data.price <= 1000000
+        && data.quantity is int
+        && data.quantity >= 1
+        && data.quantity <= 99
+        && data.image is string
+        && data.image.size() <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.userId is string
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.orderNumber is string
+        && data.orderNumber.size() >= 4
+        && data.orderNumber.size() <= 40
+        && data.orderNumber.matches('^VSP-[A-Z0-9\\-]+$')
+        && data.customerName is string
+        && data.customerName.size() >= 2
+        && data.customerName.size() <= 120
+        && data.customerEmail is string
+        && data.customerEmail.size() >= 3
+        && data.customerEmail.size() <= 254
+        && data.shippingAddress is string
+        && data.shippingAddress.size() >= 4
+        && data.shippingAddress.size() <= 250
+        && data.city is string
+        && data.city.size() >= 2
+        && data.city.size() <= 100
+        && data.postalCode is string
+        && data.postalCode.size() >= 2
+        && data.postalCode.size() <= 24
+        && data.paymentMethod is string
+        && data.paymentMethod in ['card', 'cod']
+        && data.subtotal is number
+        && data.subtotal >= 0
+        && data.subtotal <= 10000000
+        && data.shippingFee is number
+        && data.shippingFee >= 0
+        && data.shippingFee <= 10000
+        && data.total is number
+        && data.total >= 0
+        && data.total <= 10010000
+        && data.itemCount is int
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.status is string
+        && data.status == 'confirmed'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrderItem(data, orderId) {
+      return data.userId is string
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.orderId is string
+        && data.orderId == orderId
+        && isValidId(data.orderId)
+        && data.productId is string
+        && data.productId.size() >= 1
+        && data.productId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.price is number
+        && data.price >= 0
+        && data.price <= 1000000
+        && data.quantity is int
+        && data.quantity >= 1
+        && data.quantity <= 99
+        && data.image is string
+        && data.image.size() <= 1000;
+    }
+
+    function isValidApiPreference(data) {
+      return data.userId is string
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.preset is string
+        && data.preset in ['dummyjson', 'fakestore', 'custom']
+        && data.endpointUrl is string
+        && data.endpointUrl.size() >= 8
+        && data.endpointUrl.size() <= 500
+        && data.headerType is string
+        && data.headerType in ['bearer', 'x-api-key', 'query']
+        && data.updatedAt is timestamp;
+    }
+
+    // Users Collection (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Persisted Cart Items Subcollection
+      match /cartItems/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidCartItem(incoming())
+          && incoming().keys().hasAll(['userId', 'productId', 'title', 'category', 'price', 'quantity', 'image', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'productId', 'title', 'category', 'price', 'quantity', 'image', 'updatedAt'])
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidCartItem(incoming())
+          && incoming().userId == existing().userId
+          && incoming().productId == existing().productId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'price', 'title', 'category', 'image', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+
+      // Persisted Orders Subcollection (Immutable after creation)
+      match /orders/{orderId} {
+        allow get: if isValidId(userId) && isValidId(orderId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(orderId)
+          && isOwner(userId)
+          && isValidOrder(incoming())
+          && incoming().keys().hasAll([
+            'userId', 'orderNumber', 'customerName', 'customerEmail',
+            'shippingAddress', 'city', 'postalCode', 'paymentMethod',
+            'subtotal', 'shippingFee', 'total', 'itemCount', 'status', 'createdAt'
+          ])
+          && incoming().keys().hasOnly([
+            'userId', 'orderNumber', 'customerName', 'customerEmail',
+            'shippingAddress', 'city', 'postalCode', 'paymentMethod',
+            'subtotal', 'shippingFee', 'total', 'itemCount', 'status', 'createdAt'
+          ])
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+        allow delete: if false;
+
+        // Order Line Items Subcollection (Atomicity enforced with existsAfter)
+        match /items/{itemId} {
+          allow get: if isValidId(userId) && isValidId(orderId) && isValidId(itemId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+          allow create: if isValidId(userId)
+            && isValidId(orderId)
+            && isValidId(itemId)
+            && isOwner(userId)
+            && isValidOrderItem(incoming(), orderId)
+            && incoming().keys().hasAll(['userId', 'orderId', 'productId', 'title', 'price', 'quantity', 'image'])
+            && incoming().keys().hasOnly(['userId', 'orderId', 'productId', 'title', 'price', 'quantity', 'image'])
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/orders/$(orderId));
+
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+
+      // Saved API Configuration Preferences
+      match /preferences/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(prefId)
+          && isOwner(userId)
+          && isValidApiPreference(incoming())
+          && incoming().keys().hasAll(['userId', 'preset', 'endpointUrl', 'headerType', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'preset', 'endpointUrl', 'headerType', 'updatedAt'])
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(prefId)
+          && isOwner(userId)
+          && isValidApiPreference(incoming())
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['preset', 'endpointUrl', 'headerType', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Vespera Atelier",
+  "description": "Curated modern e-commerce storefront connected to configurable REST product APIs with live search, category filtering, product detail view, slide-over shopping bag, and Firebase persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
