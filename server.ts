@@ -6,7 +6,15 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import Stripe from 'stripe';
+import { ADMIN_EMAIL } from './src/utils/constants.ts';
+import {
+  buildSampleRazorpayPayload,
+  getRazorpayWebhookEventDef,
+  isSupportedRazorpayEvent,
+  sanitizeRazorpayEntityId,
+  type WebhookDeliveryOutcome,
+  type WebhookDeliveryRecord,
+} from './src/utils/razorpayWebhooks.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -129,15 +137,6 @@ const EXPRESS_SHIPPING_FEE = 18;
 const EXPRESS_DISCOUNTED_FEE = 8;
 const ESTIMATED_TAX_RATE = 0.0825;
 
-interface VerifiedStripeEvent {
-  paymentStatus: string;
-  amountTotal: number | null;
-  orderNumber: string | null;
-  recordedAt: number;
-}
-
-const verifiedWebhookSessions = new Map<string, VerifiedStripeEvent>();
-
 function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -168,39 +167,317 @@ interface VerifiedRazorpayEvent {
 }
 
 const verifiedRazorpayPayments = new Map<string, VerifiedRazorpayEvent>();
+const MAX_WEBHOOK_LOG_ENTRIES = 50;
+const webhookDeliveryLog: WebhookDeliveryRecord[] = [];
+const ephemeralPreviewSecret = crypto.randomBytes(32).toString('hex');
 
-function getStripeClient(): Stripe | null {
-  const key = process.env.STRIPE_SECRET_KEY ? process.env.STRIPE_SECRET_KEY.trim() : '';
-  if (!key) return null;
-  return new Stripe(key);
+let cachedFirebaseApiKey: string | null | undefined;
+function getFirebaseWebApiKey(): string | null {
+  if (cachedFirebaseApiKey !== undefined) return cachedFirebaseApiKey;
+  const envKey = process.env.FIREBASE_WEB_API_KEY?.trim();
+  if (envKey) {
+    cachedFirebaseApiKey = envKey;
+    return envKey;
+  }
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { apiKey?: unknown };
+    const apiKey = typeof raw.apiKey === 'string' && raw.apiKey.trim() ? raw.apiKey.trim() : null;
+    cachedFirebaseApiKey = apiKey;
+    return apiKey;
+  } catch {
+    cachedFirebaseApiKey = null;
+    return null;
+  }
 }
 
-function resolveAppOrigin(req: express.Request): string {
-  const configured = process.env.APP_URL ? process.env.APP_URL.trim() : '';
-  if (configured && configured !== 'MY_APP_URL') {
+function getConfiguredWebhookSecret(): string {
+  return process.env.RAZORPAY_WEBHOOK_SECRET ? process.env.RAZORPAY_WEBHOOK_SECRET.trim() : '';
+}
+
+function previewSignature(sig: string): string {
+  const cleaned = sig.trim();
+  if (!cleaned) return 'none';
+  if (cleaned.length <= 16) return cleaned;
+  return `${cleaned.slice(0, 8)}…${cleaned.slice(-6)}`;
+}
+
+function recordWebhookDelivery(entry: WebhookDeliveryRecord): WebhookDeliveryRecord {
+  webhookDeliveryLog.unshift(entry);
+  if (webhookDeliveryLog.length > MAX_WEBHOOK_LOG_ENTRIES) {
+    webhookDeliveryLog.length = MAX_WEBHOOK_LOG_ENTRIES;
+  }
+  return entry;
+}
+
+interface ProcessedWebhookResult {
+  httpStatus: number;
+  signatureValid: boolean;
+  outcome: WebhookDeliveryOutcome;
+  summary: string;
+  eventRecord: WebhookDeliveryRecord;
+  error?: string;
+}
+
+function processRazorpayWebhook(params: {
+  rawBody: Buffer;
+  signature: string;
+  secret: string;
+  source: 'live' | 'simulated';
+  signingMode: 'server_secret' | 'ephemeral_preview' | 'none';
+}): ProcessedWebhookResult {
+  const { rawBody, signature, secret, source, signingMode } = params;
+  const trimmedSig = signature.trim();
+  const baseId = `wh_${crypto.randomBytes(8).toString('hex')}`;
+  const receivedAt = Date.now();
+
+  if (!/^[a-fA-F0-9]{64}$/.test(trimmedSig)) {
+    const record = recordWebhookDelivery({
+      id: baseId,
+      source,
+      event: 'invalid.signature',
+      statusCode: 400,
+      outcome: 'rejected',
+      summary: 'Rejected: missing or malformed x-razorpay-signature header.',
+      signatureValid: false,
+      signaturePreview: previewSignature(trimmedSig),
+      signingMode,
+      receivedAt,
+      payload: null,
+    });
+    return {
+      httpStatus: 400,
+      signatureValid: false,
+      outcome: 'rejected',
+      summary: record.summary,
+      eventRecord: record,
+      error: 'Missing or invalid x-razorpay-signature header.',
+    };
+  }
+
+  if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+    const record = recordWebhookDelivery({
+      id: baseId,
+      source,
+      event: 'invalid.payload',
+      statusCode: 400,
+      outcome: 'rejected',
+      summary: 'Rejected: empty or invalid webhook request body.',
+      signatureValid: false,
+      signaturePreview: previewSignature(trimmedSig),
+      signingMode,
+      receivedAt,
+      payload: null,
+    });
+    return {
+      httpStatus: 400,
+      signatureValid: false,
+      outcome: 'rejected',
+      summary: record.summary,
+      eventRecord: record,
+      error: 'Empty or invalid webhook payload.',
+    };
+  }
+
+  const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  if (!safeHexEqual(expected.toLowerCase(), trimmedSig.toLowerCase())) {
+    let attemptedEvent = 'unknown';
     try {
-      const parsed = new URL(configured);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        return parsed.origin;
+      const parsed = JSON.parse(rawBody.toString('utf8')) as { event?: unknown };
+      if (typeof parsed.event === 'string' && parsed.event.trim()) {
+        attemptedEvent = parsed.event.trim().slice(0, 80);
       }
     } catch {
-      // Fall through to request origin
+      // Keep unknown if body cannot be parsed
     }
+    const record = recordWebhookDelivery({
+      id: baseId,
+      source,
+      event: attemptedEvent,
+      statusCode: 400,
+      outcome: 'rejected',
+      summary: 'Rejected: HMAC-SHA256 signature mismatch.',
+      signatureValid: false,
+      signaturePreview: previewSignature(trimmedSig),
+      signingMode,
+      receivedAt,
+      payload: null,
+    });
+    return {
+      httpStatus: 400,
+      signatureValid: false,
+      outcome: 'rejected',
+      summary: record.summary,
+      eventRecord: record,
+      error: 'Invalid Razorpay webhook signature.',
+    };
   }
-  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  if (originHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        return parsed.origin;
+
+  let parsedPayload: Record<string, unknown>;
+  try {
+    const candidate = JSON.parse(rawBody.toString('utf8')) as unknown;
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      throw new Error('Not an object');
+    }
+    parsedPayload = candidate as Record<string, unknown>;
+  } catch {
+    const record = recordWebhookDelivery({
+      id: baseId,
+      source,
+      event: 'invalid.json',
+      statusCode: 400,
+      outcome: 'rejected',
+      summary: 'Rejected: webhook body is not valid JSON.',
+      signatureValid: true,
+      signaturePreview: previewSignature(trimmedSig),
+      signingMode,
+      receivedAt,
+      payload: null,
+    });
+    return {
+      httpStatus: 400,
+      signatureValid: true,
+      outcome: 'rejected',
+      summary: record.summary,
+      eventRecord: record,
+      error: 'Invalid JSON payload in Razorpay webhook.',
+    };
+  }
+
+  const eventName =
+    typeof parsedPayload.event === 'string' && parsedPayload.event.trim()
+      ? parsedPayload.event.trim().slice(0, 80)
+      : 'unknown';
+  const payloadObj =
+    parsedPayload.payload && typeof parsedPayload.payload === 'object'
+      ? (parsedPayload.payload as Record<string, { entity?: Record<string, unknown> }>)
+      : {};
+  const paymentEntity = payloadObj.payment?.entity;
+  const orderEntity = payloadObj.order?.entity;
+  const subscriptionEntity = payloadObj.subscription?.entity;
+  const refundEntity = payloadObj.refund?.entity;
+
+  const paymentId =
+    typeof paymentEntity?.id === 'string'
+      ? paymentEntity.id
+      : typeof refundEntity?.payment_id === 'string'
+        ? refundEntity.payment_id
+        : undefined;
+  const orderId =
+    typeof paymentEntity?.order_id === 'string'
+      ? paymentEntity.order_id
+      : typeof orderEntity?.id === 'string'
+        ? orderEntity.id
+        : undefined;
+  const subscriptionId =
+    typeof subscriptionEntity?.id === 'string' ? subscriptionEntity.id : undefined;
+  const refundId = typeof refundEntity?.id === 'string' ? refundEntity.id : undefined;
+  const paymentStatus =
+    typeof paymentEntity?.status === 'string' ? paymentEntity.status : 'captured';
+
+  let outcome: WebhookDeliveryOutcome = 'ignored';
+  let summary = `Signature verified; event "${eventName}" recorded without state mutation.`;
+
+  if ((eventName === 'payment.captured' || eventName === 'order.paid') && paymentId && orderId) {
+    if (verifiedRazorpayPayments.size >= 2000) {
+      const oldest = verifiedRazorpayPayments.keys().next().value;
+      if (oldest) verifiedRazorpayPayments.delete(oldest);
+    }
+    verifiedRazorpayPayments.set(orderId, {
+      paymentId,
+      orderId,
+      status: paymentStatus,
+      recordedAt: receivedAt,
+    });
+    outcome = 'processed';
+    summary = `Verified and recorded ${eventName} (${paymentStatus}) for order ${orderId}.`;
+  } else if (getRazorpayWebhookEventDef(eventName)) {
+    outcome = 'acknowledged';
+    summary = `Signature verified and ${eventName} event acknowledged.`;
+  }
+
+  const record = recordWebhookDelivery({
+    id: baseId,
+    source,
+    event: eventName,
+    statusCode: 200,
+    outcome,
+    summary,
+    orderId,
+    paymentId,
+    subscriptionId,
+    refundId,
+    signatureValid: true,
+    signaturePreview: previewSignature(trimmedSig),
+    signingMode,
+    receivedAt,
+    payload: parsedPayload,
+  });
+
+  return {
+    httpStatus: 200,
+    signatureValid: true,
+    outcome,
+    summary,
+    eventRecord: record,
+  };
+}
+
+async function verifyAdminBearerToken(
+  req: express.Request
+): Promise<{ ok: true; email: string } | { ok: false; status: number; error: string }> {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Missing admin authentication token.' };
+  }
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken || idToken.length > 4096) {
+    return { ok: false, status: 401, error: 'Invalid authentication token format.' };
+  }
+
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey) {
+    return { ok: false, status: 503, error: 'Firebase authentication verification is unavailable.' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const upstream = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: controller.signal,
       }
-    } catch {
-      // Fall through to host header
+    );
+
+    if (!upstream.ok) {
+      return { ok: false, status: 401, error: 'Admin session expired or invalid. Sign in again.' };
     }
+
+    const data = (await upstream.json().catch(() => null)) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    } | null;
+    const account = data?.users?.[0];
+    const email = typeof account?.email === 'string' ? account.email.trim().toLowerCase() : '';
+    const emailVerified = Boolean(account?.emailVerified);
+
+    if (!email || !emailVerified || email !== ADMIN_EMAIL.toLowerCase()) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Access restricted to the verified store administrator account.',
+      };
+    }
+
+    return { ok: true, email };
+  } catch {
+    return { ok: false, status: 503, error: 'Unable to verify admin credentials right now.' };
+  } finally {
+    clearTimeout(timer);
   }
-  const host = req.get('host') || `localhost:${PORT}`;
-  const proto = req.protocol === 'https' ? 'https' : 'http';
-  return `${proto}://${host}`;
 }
 
 interface ValidatedCheckoutItem {
@@ -265,99 +542,36 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   // Mount Razorpay webhook with raw body parser BEFORE express.json() for HMAC-SHA256 verification
-  app.post('/api/payments/razorpay/webhook', express.raw({ type: 'application/json' }), (req, res) => {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET
-      ? process.env.RAZORPAY_WEBHOOK_SECRET.trim()
-      : '';
-    if (!webhookSecret) {
-      res.status(503).json({ error: 'Razorpay webhook is not configured on this server.' });
-      return;
-    }
-
-    const signature = req.headers['x-razorpay-signature'];
-    if (typeof signature !== 'string' || !signature.trim()) {
-      res.status(400).json({ error: 'Missing x-razorpay-signature header.' });
-      return;
-    }
-
-    const rawBody = req.body as Buffer;
-    const expected = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
-    if (!safeHexEqual(expected, signature.trim())) {
-      res.status(400).json({ error: 'Invalid Razorpay webhook signature.' });
-      return;
-    }
-
-    try {
-      const payload = JSON.parse(rawBody.toString('utf8')) as {
-        event?: string;
-        payload?: { payment?: { entity?: { id?: string; order_id?: string; status?: string } } };
-      };
-      const entity = payload.payload?.payment?.entity;
-      if (
-        (payload.event === 'payment.captured' || payload.event === 'order.paid') &&
-        entity?.id &&
-        entity?.order_id
-      ) {
-        if (verifiedRazorpayPayments.size > 2000) {
-          const oldest = verifiedRazorpayPayments.keys().next().value;
-          if (oldest) verifiedRazorpayPayments.delete(oldest);
-        }
-        verifiedRazorpayPayments.set(entity.order_id, {
-          paymentId: entity.id,
-          orderId: entity.order_id,
-          status: entity.status || 'captured',
-          recordedAt: Date.now(),
-        });
+  app.post(
+    '/api/payments/razorpay/webhook',
+    express.raw({ type: 'application/json', limit: '256kb' }),
+    (req, res) => {
+      const webhookSecret = getConfiguredWebhookSecret();
+      if (!webhookSecret) {
+        res.status(503).json({ error: 'Razorpay webhook is not configured on this server.' });
+        return;
       }
-      res.json({ received: true });
-    } catch {
-      res.status(400).json({ error: 'Invalid JSON payload in Razorpay webhook.' });
-    }
-  });
 
-  // Mount Stripe webhook with raw body parser BEFORE express.json() for signature verification
-  app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), (req, res) => {
-    const stripe = getStripeClient();
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET
-      ? process.env.STRIPE_WEBHOOK_SECRET.trim()
-      : '';
-    if (!stripe || !webhookSecret) {
-      res.status(503).json({ error: 'Stripe webhook is not configured on this server.' });
-      return;
-    }
+      const rawSig = req.headers['x-razorpay-signature'];
+      const signature = typeof rawSig === 'string' ? rawSig : '';
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
 
-    const signature = req.headers['stripe-signature'];
-    if (typeof signature !== 'string') {
-      res.status(400).json({ error: 'Missing stripe-signature header.' });
-      return;
-    }
-
-    let event: Stripe.Event;
-    try {
-      event = stripe.webhooks.constructEvent(req.body as Buffer, signature, webhookSecret);
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? `Webhook signature verification failed: ${err.message}` : 'Invalid webhook signature.',
+      const result = processRazorpayWebhook({
+        rawBody,
+        signature,
+        secret: webhookSecret,
+        source: 'live',
+        signingMode: 'server_secret',
       });
-      return;
-    }
 
-    if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
-      const session = event.data.object as Stripe.Checkout.Session;
-      if (verifiedWebhookSessions.size > 2000) {
-        const oldestKey = verifiedWebhookSessions.keys().next().value;
-        if (oldestKey) verifiedWebhookSessions.delete(oldestKey);
+      if (result.httpStatus !== 200) {
+        res.status(result.httpStatus).json({ error: result.error || result.summary });
+        return;
       }
-      verifiedWebhookSessions.set(session.id, {
-        paymentStatus: session.payment_status || 'paid',
-        amountTotal: session.amount_total,
-        orderNumber: session.metadata?.orderNumber ?? null,
-        recordedAt: Date.now(),
-      });
-    }
 
-    res.json({ received: true });
-  });
+      res.json({ received: true, outcome: result.outcome });
+    }
+  );
 
   app.use(express.json({ limit: '64kb' }));
 
@@ -366,13 +580,109 @@ async function startServer() {
       ok: true,
       serverKeyConfigured: Boolean(process.env.CATALOG_API_KEY && process.env.CATALOG_API_KEY.trim().length > 0),
       razorpayConfigured: Boolean(getRazorpayCredentials()),
-      razorpayWebhookConfigured: Boolean(
-        process.env.RAZORPAY_WEBHOOK_SECRET && process.env.RAZORPAY_WEBHOOK_SECRET.trim().length > 0
-      ),
-      stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.trim().length > 0),
-      stripeWebhookConfigured: Boolean(
-        process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_WEBHOOK_SECRET.trim().length > 0
-      ),
+      razorpayWebhookConfigured: Boolean(getConfiguredWebhookSecret()),
+    });
+  });
+
+  app.get('/api/admin/razorpay/webhook-events', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return;
+    }
+
+    const auth = await verifyAdminBearerToken(req);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+
+    res.json({
+      webhookSecretConfigured: Boolean(getConfiguredWebhookSecret()),
+      razorpayConfigured: Boolean(getRazorpayCredentials()),
+      verifiedCount: verifiedRazorpayPayments.size,
+      events: webhookDeliveryLog,
+    });
+  });
+
+  app.post('/api/admin/razorpay/simulate-webhook', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many simulation requests. Please wait a moment.' });
+      return;
+    }
+
+    const auth = await verifyAdminBearerToken(req);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+
+    const body = req.body as {
+      event?: unknown;
+      orderId?: unknown;
+      paymentId?: unknown;
+      subscriptionId?: unknown;
+      refundId?: unknown;
+      amountInr?: unknown;
+      forceInvalidSignature?: unknown;
+    } | null;
+
+    const eventName = typeof body?.event === 'string' ? body.event.trim() : '';
+    if (!isSupportedRazorpayEvent(eventName)) {
+      res.status(400).json({ error: 'Unsupported Razorpay webhook event selected.' });
+      return;
+    }
+
+    const suffix = crypto.randomBytes(5).toString('hex');
+    const orderId = sanitizeRazorpayEntityId(body?.orderId, 'order', `Sim${suffix}`);
+    const paymentId = sanitizeRazorpayEntityId(body?.paymentId, 'pay', `Sim${suffix}`);
+    const subscriptionId = sanitizeRazorpayEntityId(body?.subscriptionId, 'sub', `Sim${suffix}`);
+    const refundId = sanitizeRazorpayEntityId(body?.refundId, 'rfnd', `Sim${suffix}`);
+    const rawAmount = typeof body?.amountInr === 'number' ? body.amountInr : Number(body?.amountInr);
+    const amountInr = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.min(500000, rawAmount) : 4999;
+
+    const payload = buildSampleRazorpayPayload({
+      event: eventName,
+      orderId,
+      paymentId,
+      subscriptionId,
+      refundId,
+      amountInr,
+    });
+
+    const configuredSecret = getConfiguredWebhookSecret();
+    const signingSecret = configuredSecret || ephemeralPreviewSecret;
+    const signingMode: 'server_secret' | 'ephemeral_preview' = configuredSecret
+      ? 'server_secret'
+      : 'ephemeral_preview';
+
+    const rawBody = Buffer.from(JSON.stringify(payload), 'utf8');
+    const validSig = crypto.createHmac('sha256', signingSecret).update(rawBody).digest('hex');
+    const forceInvalid = Boolean(body?.forceInvalidSignature);
+    const signatureToSend = forceInvalid
+      ? `${validSig.slice(0, -2)}${validSig.slice(-2) === '00' ? 'ff' : '00'}`
+      : validSig;
+
+    const result = processRazorpayWebhook({
+      rawBody,
+      signature: signatureToSend,
+      secret: signingSecret,
+      source: 'simulated',
+      signingMode,
+    });
+
+    res.status(result.httpStatus).json({
+      ok: result.httpStatus === 200,
+      httpStatus: result.httpStatus,
+      signatureValid: result.signatureValid,
+      signingMode,
+      signaturePreview: result.eventRecord.signaturePreview,
+      outcome: result.outcome,
+      summary: result.summary,
+      eventRecord: result.eventRecord,
+      payload,
+      ...(result.error ? { error: result.error } : {}),
     });
   });
 
@@ -549,208 +859,6 @@ async function startServer() {
       razorpayPaymentId: paymentId,
       webhookStatus: webhookRecord?.status || 'verified',
     });
-  });
-
-  app.post('/api/payments/create-checkout-session', async (req, res) => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!checkRateLimit(clientIp)) {
-      res.status(429).json({ error: 'Too many payment requests. Please wait a moment and try again.' });
-      return;
-    }
-
-    const stripe = getStripeClient();
-    if (!stripe) {
-      res.status(503).json({
-        error:
-          'Stripe is not configured yet. Add STRIPE_SECRET_KEY in Settings -> Secrets to accept real or test card payments.',
-        code: 'STRIPE_NOT_CONFIGURED',
-      });
-      return;
-    }
-
-    const body = req.body as {
-      items?: unknown;
-      promoCode?: unknown;
-      deliverySpeed?: unknown;
-      customerEmail?: unknown;
-      orderNumber?: unknown;
-    } | null;
-
-    if (!body || !Array.isArray(body.items) || body.items.length === 0) {
-      res.status(400).json({ error: 'Your bag is empty. Add items before starting checkout.' });
-      return;
-    }
-
-    if (body.items.length > 50) {
-      res.status(400).json({ error: 'Too many distinct line items for a single checkout session.' });
-      return;
-    }
-
-    const validatedItems: ValidatedCheckoutItem[] = [];
-    for (const raw of body.items) {
-      if (!raw || typeof raw !== 'object') {
-        res.status(400).json({ error: 'Invalid item format in checkout request.' });
-        return;
-      }
-      const entry = raw as Record<string, unknown>;
-      const productId = typeof entry.productId === 'string' ? entry.productId.trim().slice(0, 128) : '';
-      const title = typeof entry.title === 'string' ? entry.title.trim().slice(0, 200) : '';
-      const price = typeof entry.price === 'number' ? roundCurrency(entry.price) : NaN;
-      const quantity = typeof entry.quantity === 'number' ? Math.round(entry.quantity) : NaN;
-      const rawImage = typeof entry.image === 'string' ? entry.image.trim() : '';
-
-      if (!productId || !title || !Number.isFinite(price) || price <= 0 || price > 100000) {
-        res.status(400).json({ error: 'One or more items have an invalid name or price.' });
-        return;
-      }
-      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
-        res.status(400).json({ error: 'Item quantity must be between 1 and 99.' });
-        return;
-      }
-
-      let safeImage: string | undefined;
-      if (rawImage && rawImage.length <= 1000) {
-        try {
-          const parsedImg = new URL(rawImage);
-          if (parsedImg.protocol === 'https:' || parsedImg.protocol === 'http:') {
-            safeImage = parsedImg.toString();
-          }
-        } catch {
-          safeImage = undefined;
-        }
-      }
-
-      validatedItems.push({ productId, title, price, quantity, image: safeImage });
-    }
-
-    const deliverySpeed: 'standard' | 'express' = body.deliverySpeed === 'express' ? 'express' : 'standard';
-    const rawPromoCode = typeof body.promoCode === 'string' ? body.promoCode : '';
-    const customerEmail =
-      typeof body.customerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.customerEmail.trim())
-        ? body.customerEmail.trim()
-        : undefined;
-    const rawOrderNumber =
-      typeof body.orderNumber === 'string' && /^VSP-[A-Z0-9-]{4,36}$/.test(body.orderNumber.trim())
-        ? body.orderNumber.trim()
-        : `VSP-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
-
-    const totals = computeAuthoritativeTotals(validatedItems, rawPromoCode, deliverySpeed);
-    const origin = resolveAppOrigin(req);
-
-    const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = validatedItems.map((item) => ({
-      quantity: item.quantity,
-      price_data: {
-        currency: 'usd',
-        unit_amount: Math.round(item.price * 100),
-        product_data: {
-          name: item.title,
-          ...(item.image ? { images: [item.image] } : {}),
-        },
-      },
-    }));
-
-    if (totals.shippingFee > 0) {
-      lineItems.push({
-        quantity: 1,
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.round(totals.shippingFee * 100),
-          product_data: {
-            name: deliverySpeed === 'express' ? 'Express Shipping (1–2 Business Days)' : 'Standard Shipping',
-          },
-        },
-      });
-    }
-
-    if (totals.tax > 0) {
-      lineItems.push({
-        quantity: 1,
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.round(totals.tax * 100),
-          product_data: {
-            name: 'Estimated Tax (8.25%)',
-          },
-        },
-      });
-    }
-
-    try {
-      let discounts: Stripe.Checkout.SessionCreateParams.Discount[] | undefined;
-      if (totals.discount > 0) {
-        const coupon = await stripe.coupons.create({
-          amount_off: Math.round(totals.discount * 100),
-          currency: 'usd',
-          duration: 'once',
-          name: totals.promoCode ? `Promo ${totals.promoCode}` : 'Store Discount',
-        });
-        discounts = [{ coupon: coupon.id }];
-      }
-
-      const session = await stripe.checkout.sessions.create({
-        mode: 'payment',
-        customer_email: customerEmail,
-        line_items: lineItems,
-        ...(discounts ? { discounts } : {}),
-        success_url: `${origin}/?payment=success&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}/?payment=cancelled`,
-        metadata: {
-          orderNumber: rawOrderNumber,
-          promoCode: totals.promoCode || '',
-          deliverySpeed,
-        },
-      });
-
-      res.json({
-        ok: true,
-        sessionId: session.id,
-        url: session.url,
-        orderNumber: rawOrderNumber,
-        totals,
-      });
-    } catch (err) {
-      res.status(502).json({
-        error:
-          err instanceof Error
-            ? `Could not create Stripe Checkout session: ${err.message}`
-            : 'Could not initialize Stripe Checkout session.',
-      });
-    }
-  });
-
-  app.get('/api/payments/session-status', async (req, res) => {
-    const stripe = getStripeClient();
-    if (!stripe) {
-      res.status(503).json({ error: 'Stripe is not configured on this server.' });
-      return;
-    }
-
-    const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id.trim() : '';
-    if (!/^cs_[a-zA-Z0-9_]+$/.test(sessionId)) {
-      res.status(400).json({ error: 'Invalid Stripe session ID.' });
-      return;
-    }
-
-    try {
-      const session = await stripe.checkout.sessions.retrieve(sessionId);
-      const webhookRecord = verifiedWebhookSessions.get(sessionId);
-      res.json({
-        ok: true,
-        id: session.id,
-        status: session.status,
-        paymentStatus: webhookRecord?.paymentStatus || session.payment_status,
-        amountTotal: session.amount_total,
-        currency: session.currency,
-        customerEmail: session.customer_details?.email || session.customer_email || null,
-        orderNumber: session.metadata?.orderNumber || webhookRecord?.orderNumber || null,
-        promoCode: session.metadata?.promoCode || null,
-        deliverySpeed: session.metadata?.deliverySpeed === 'express' ? 'express' : 'standard',
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to verify Stripe payment status.',
-      });
-    }
   });
 
   app.post('/api/catalog-proxy', async (req, res) => {

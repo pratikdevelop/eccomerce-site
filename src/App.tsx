@@ -136,6 +136,7 @@ function StorefrontContent() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
+  const [razorpayWebhookConfigured, setRazorpayWebhookConfigured] = useState(false);
 
   const [route, setRoute] = useState<ParsedRoute>(() => {
     const initial = parseRoute(window.location.pathname, window.location.search);
@@ -291,11 +292,20 @@ function StorefrontContent() {
     let active = true;
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { serverKeyConfigured?: boolean; razorpayConfigured?: boolean } | null) => {
-        if (!active || !data) return;
-        if (data.serverKeyConfigured) setServerKeyConfigured(true);
-        setRazorpayConfigured(Boolean(data.razorpayConfigured));
-      })
+      .then(
+        (
+          data: {
+            serverKeyConfigured?: boolean;
+            razorpayConfigured?: boolean;
+            razorpayWebhookConfigured?: boolean;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          if (data.serverKeyConfigured) setServerKeyConfigured(true);
+          setRazorpayConfigured(Boolean(data.razorpayConfigured));
+          setRazorpayWebhookConfigured(Boolean(data.razorpayWebhookConfigured));
+        }
+      )
       .catch(() => {
         // Ignore when running purely static
       });
@@ -1678,6 +1688,8 @@ function StorefrontContent() {
         onUpdateOrder={handleUpdateOrderAdmin}
         onUpsertPromo={handleUpsertPromoAdmin}
         onDeletePromo={handleDeletePromoAdmin}
+        razorpayWebhookConfigured={razorpayWebhookConfigured}
+        getAdminIdToken={() => (user ? user.getIdToken() : Promise.resolve(null))}
       />
 
       <WishlistDrawer

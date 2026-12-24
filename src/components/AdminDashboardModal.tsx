@@ -8,8 +8,10 @@ import {
   ShieldCheck,
   Tag,
   Trash2,
+  Webhook,
   X,
 } from 'lucide-react';
+import { RazorpayWebhookTab } from './RazorpayWebhookTab';
 import { useCurrency } from '../context/CurrencyContext';
 import { PlacedOrder } from '../services/storefrontDb';
 import { CustomPromoCode, PROMO_CODES } from '../utils/cart';
@@ -34,9 +36,11 @@ interface AdminDashboardModalProps {
   ) => Promise<void>;
   onUpsertPromo: (promo: CustomPromoCode) => Promise<void>;
   onDeletePromo: (codeId: string) => Promise<void>;
+  razorpayWebhookConfigured?: boolean;
+  getAdminIdToken?: () => Promise<string | null>;
 }
 
-type AdminTab = 'overview' | 'orders' | 'promos';
+type AdminTab = 'overview' | 'orders' | 'promos' | 'webhooks';
 
 function getStatusClassName(status: FulfillmentStatus): string {
   switch (status) {
@@ -64,6 +68,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onUpdateOrder,
   onUpsertPromo,
   onDeletePromo,
+  razorpayWebhookConfigured = false,
+  getAdminIdToken,
 }) => {
   const { formatPrice } = useCurrency();
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -228,6 +234,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             { id: 'overview' as const, label: 'Overview', icon: BarChart3 },
             { id: 'orders' as const, label: `Orders (${orders.length})`, icon: Package },
             { id: 'promos' as const, label: `Promo Codes (${metrics.activePromosCount})`, icon: Tag },
+            { id: 'webhooks' as const, label: 'Webhooks', icon: Webhook },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -678,7 +685,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
               <div className="bg-white border border-[#E6E2D8] rounded-xl p-5 space-y-2.5">
                 <h4 className="text-xs uppercase tracking-wider font-semibold text-[#57534E]">
-                  Built-In Checkout Promos (Stripe Verified)
+                  Built-In Checkout Promos (Razorpay Verified)
                 </h4>
                 <ul className="divide-y divide-[#E6E2D8]">
                   {PROMO_CODES.map((code) => (
@@ -693,6 +700,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 </ul>
               </div>
             </div>
+          )}
+
+          {activeTab === 'webhooks' && (
+            <RazorpayWebhookTab
+              orders={orders}
+              razorpayWebhookConfigured={razorpayWebhookConfigured}
+              getAdminIdToken={getAdminIdToken}
+            />
           )}
         </div>
       </div>

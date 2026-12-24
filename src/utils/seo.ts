@@ -1,7 +1,7 @@
 import { Product } from './catalog';
 
 export const SITE_NAME = 'Velorie';
-export const SITE_URL = 'https://velorie.vercel.app';
+export const SITE_URL = 'https://velorie-alpha.vercel.app';
 export const DEFAULT_TITLE = 'Velorie — Home, Beauty, Watches & Everyday Essentials';
 export const DEFAULT_DESCRIPTION =
   'Shop Velorie for beauty, fragrances, furniture, home decor, kitchen tools, watches, and sunglasses. Simple browsing, clear variants, and easy checkout.';

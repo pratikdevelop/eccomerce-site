@@ -3,4 +3,4 @@ Allow: /
 Disallow: /checkout
 Disallow: /orders
 
-Sitemap: https://velorie.vercel.app/sitemap.xml
+Sitemap: https://velorie-alpha.vercel.app/sitemap.xml
