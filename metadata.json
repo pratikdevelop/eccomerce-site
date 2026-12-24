@@ -1,6 +1,6 @@
 {
-  "name": "Vespera Atelier",
-  "description": "Curated modern e-commerce storefront connected to configurable REST product APIs with live search, category filtering, product detail view, slide-over shopping bag, and Firebase persistence.",
+  "name": "Velorie",
+  "description": "Shop Velorie for beauty, fragrances, furniture, home decor, kitchen tools, watches, and sunglasses. Simple browsing, clear variants, and easy checkout.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

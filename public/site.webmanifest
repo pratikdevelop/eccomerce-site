@@ -1,0 +1,17 @@
+{
+  "name": "Velorie",
+  "short_name": "Velorie",
+  "description": "Shop Velorie for beauty, fragrances, furniture, home decor, kitchen tools, watches, and sunglasses. Simple browsing, clear variants, and easy checkout.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F6",
+  "theme_color": "#141413",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

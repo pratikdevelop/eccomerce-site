@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { CheckCircle2, X, XCircle } from 'lucide-react';
+import { EndpointTestResult, testApiEndpoint } from '../services/catalogApi';
 import {
   ApiConfig,
   ApiHeaderType,
   ApiSourcePreset,
   DEFAULT_API_CONFIG,
+  formatCurrency,
   PRESET_ENDPOINTS,
   validateEndpointUrl,
 } from '../utils/catalog';
@@ -12,6 +14,7 @@ import {
 interface ApiConfigModalProps {
   isOpen: boolean;
   config: ApiConfig;
+  serverKeyConfigured: boolean;
   onClose: () => void;
   onApply: (nextConfig: ApiConfig) => void;
 }
@@ -19,44 +22,64 @@ interface ApiConfigModalProps {
 export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
   isOpen,
   config,
+  serverKeyConfigured,
   onClose,
   onApply,
 }) => {
   const [draft, setDraft] = useState<ApiConfig>(config);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<EndpointTestResult | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setDraft(config);
       setUrlError(null);
+      setTestResult(null);
     }
   }, [isOpen, config]);
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
+    if (!isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
+      if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen) {
-    return null;
-  }
+  if (!isOpen) return null;
 
   const handlePresetSelect = (preset: ApiSourcePreset) => {
     setUrlError(null);
+    setTestResult(null);
     if (preset === 'dummyjson') {
-      setDraft({ ...draft, preset, endpointUrl: PRESET_ENDPOINTS.dummyjson });
+      setDraft({ ...draft, preset, endpointUrl: PRESET_ENDPOINTS.dummyjson, useProxy: false });
     } else if (preset === 'fakestore') {
-      setDraft({ ...draft, preset, endpointUrl: PRESET_ENDPOINTS.fakestore });
+      setDraft({ ...draft, preset, endpointUrl: PRESET_ENDPOINTS.fakestore, useProxy: false });
     } else {
       setDraft({ ...draft, preset: 'custom' });
+    }
+  };
+
+  const handleTest = async () => {
+    const validationErr = validateEndpointUrl(draft.endpointUrl);
+    if (validationErr) {
+      setUrlError(validationErr);
+      return;
+    }
+    setUrlError(null);
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = await testApiEndpoint({
+        ...draft,
+        endpointUrl: draft.endpointUrl.trim(),
+        apiKey: draft.apiKey.trim(),
+      });
+      setTestResult(result);
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -78,6 +101,7 @@ export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
   const handleReset = () => {
     setDraft(DEFAULT_API_CONFIG);
     setUrlError(null);
+    setTestResult(null);
   };
 
   return (
@@ -90,7 +114,7 @@ export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="api-config-title"
-        className="w-full max-w-lg bg-white border border-[#E6E2D8] rounded-xl shadow-2xl overflow-hidden"
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-white border border-[#E6E2D8] rounded-xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-5 border-b border-[#E6E2D8] flex items-center justify-between">
@@ -140,6 +164,11 @@ export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
                 </button>
               ))}
             </div>
+            {draft.preset === 'dummyjson' && (
+              <p className="text-[11px] text-[#57534E] mt-1.5">
+                Curated design-forward categories only (furniture, decor, watches, sunglasses, fragrances, kitchenware, beauty).
+              </p>
+            )}
           </div>
 
           <div>
@@ -162,6 +191,7 @@ export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
                   endpointUrl: e.target.value,
                 });
                 setUrlError(null);
+                setTestResult(null);
               }}
               placeholder="https://api.yourdomain.com/v1/products"
               className="w-full px-3.5 py-2.5 bg-[#FAF9F6] border border-[#E6E2D8] rounded-lg text-sm font-mono text-[#141413] focus:outline-none focus:border-[#141413]"
@@ -203,20 +233,106 @@ export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
             </div>
           </div>
 
+          {/* Server CORS Proxy Options */}
+          <div className="p-3.5 bg-[#FAF9F6] border border-[#E6E2D8] rounded-lg space-y-2.5">
+            <label className="flex items-start gap-2.5 text-xs text-[#141413] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.useProxy)}
+                onChange={(e) => {
+                  setDraft({ ...draft, useProxy: e.target.checked });
+                  setTestResult(null);
+                }}
+                className="w-4 h-4 mt-0.5 accent-[#141413] rounded"
+              />
+              <span>
+                <strong className="font-medium">Use Server CORS Proxy</strong>
+                <span className="block text-[#57534E] mt-0.5">
+                  Routes requests through the backend proxy to avoid browser CORS blocks on third-party APIs.
+                </span>
+              </span>
+            </label>
+
+            {draft.useProxy && serverKeyConfigured && (
+              <label className="flex items-start gap-2.5 text-xs text-[#141413] cursor-pointer pl-6">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.useServerDefaultKey)}
+                  onChange={(e) =>
+                    setDraft({ ...draft, useServerDefaultKey: e.target.checked })
+                  }
+                  className="w-4 h-4 mt-0.5 accent-[#141413] rounded"
+                />
+                <span>
+                  Use server-configured <code className="font-mono">CATALOG_API_KEY</code> when field is blank
+                </span>
+              </label>
+            )}
+          </div>
+
+          {/* Live Test Result Panel */}
+          {testResult && (
+            <div
+              role="status"
+              className={`p-3.5 rounded-lg border text-xs flex items-start gap-2.5 ${
+                testResult.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-red-900'
+              }`}
+            >
+              {testResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <XCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="min-w-0">
+                {testResult.ok ? (
+                  <>
+                    <p className="font-semibold">
+                      Connected · HTTP {testResult.status} · {testResult.latencyMs}ms ·{' '}
+                      {testResult.itemCount} items detected
+                      {testResult.viaProxy ? ' (via proxy)' : ''}
+                    </p>
+                    {testResult.sampleTitle && (
+                      <p className="mt-1 opacity-90 truncate">
+                        Sample: {testResult.sampleTitle}
+                        {typeof testResult.samplePrice === 'number'
+                          ? ` — ${formatCurrency(testResult.samplePrice)}`
+                          : ''}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="font-medium">{testResult.error}</p>
+                )}
+              </div>
+            </div>
+          )}
+
           <p className="text-xs text-[#57534E] leading-relaxed">
             Accepts JSON arrays or objects with <code className="font-mono">products</code>,{' '}
             <code className="font-mono">data</code>, or <code className="font-mono">items</code>{' '}
-            keys. API keys remain in browser memory only and are never persisted to Firestore.
+            keys. API keys remain in memory only and are never saved to Firestore or browser storage.
           </p>
 
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#E6E2D8]">
-            <button
-              type="button"
-              onClick={handleReset}
-              className="px-4 py-2 text-xs font-medium text-[#57534E] hover:text-[#141413] cursor-pointer"
-            >
-              Reset Default
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E6E2D8]">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleTest}
+                disabled={testing}
+                className="px-4 py-2 bg-[#F2EFE9] text-[#141413] rounded-lg text-xs font-medium hover:bg-[#E6E2D8] transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {testing ? 'Testing...' : 'Test Endpoint'}
+              </button>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="text-xs font-medium text-[#57534E] hover:text-[#141413] cursor-pointer whitespace-nowrap"
+              >
+                Reset
+              </button>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"

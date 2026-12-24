@@ -3,15 +3,72 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Vespera Atelier — Curated Modern Storefront</title>
-    <meta name="description" content="Curated modern e-commerce storefront connected to configurable REST product APIs with live search, category filtering, product detail view, slide-over shopping bag, and Firebase persistence." />
-    <meta property="og:title" content="Vespera Atelier — Curated Modern Storefront" />
-    <meta property="og:description" content="Curated modern e-commerce storefront connected to configurable REST product APIs with live search, category filtering, product detail view, slide-over shopping bag, and Firebase persistence." />
+    <title>Velorie — Home, Beauty, Watches &amp; Everyday Essentials</title>
+    <meta
+      name="description"
+      content="Shop Velorie for beauty, fragrances, furniture, home decor, kitchen tools, watches, and sunglasses. Simple browsing, clear variants, and easy checkout."
+    />
+    <meta name="theme-color" content="#141413" />
+    <link rel="canonical" href="https://velorie.vercel.app/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Open Graph -->
+    <meta property="og:site_name" content="Velorie" />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://velorie.vercel.app/" />
+    <meta property="og:title" content="Velorie — Home, Beauty, Watches &amp; Everyday Essentials" />
+    <meta
+      property="og:description"
+      content="Shop Velorie for beauty, fragrances, furniture, home decor, kitchen tools, watches, and sunglasses. Simple browsing, clear variants, and easy checkout."
+    />
+    <meta property="og:image" content="https://velorie.vercel.app/og-velorie.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Velorie wordmark on a warm ivory background" />
+
+    <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Velorie — Home, Beauty, Watches &amp; Everyday Essentials" />
+    <meta
+      name="twitter:description"
+      content="Shop Velorie for beauty, fragrances, furniture, home decor, kitchen tools, watches, and sunglasses. Simple browsing, clear variants, and easy checkout."
+    />
+    <meta name="twitter:image" content="https://velorie.vercel.app/og-velorie.jpg" />
+    <meta name="twitter:image:alt" content="Velorie wordmark on a warm ivory background" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "Velorie",
+            "url": "https://velorie.vercel.app/",
+            "logo": "https://velorie.vercel.app/favicon.svg"
+          },
+          {
+            "@type": "WebSite",
+            "name": "Velorie",
+            "url": "https://velorie.vercel.app/",
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": "https://velorie.vercel.app/shop?q={search_term_string}",
+              "query-input": "required name=search_term_string"
+            }
+          }
+        ]
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
   </head>
   <body class="bg-[#FAF9F6] text-[#141413] antialiased selection:bg-[#B45309]/15 selection:text-[#141413]">
     <div id="root"></div>

@@ -37,6 +37,61 @@
       },
       "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
     },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Saved default shipping address belonging to an authenticated shopper.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "shippingAddress": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 250
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "postalCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "customerName", "customerEmail", "shippingAddress", "city", "postalCode", "updatedAt"]
+    },
     "CartItem": {
       "title": "CartItem",
       "description": "A single product line item inside the user's persisted shopping bag.",
@@ -73,12 +128,59 @@
           "type": "string",
           "maxLength": 1000
         },
+        "variantLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["userId", "productId", "title", "category", "price", "quantity", "image", "updatedAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "A saved product bookmarked in the user's wishlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "price": {
+          "type": "number"
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "ratingRate": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "productId", "title", "category", "price", "image", "createdAt"]
     },
     "Order": {
       "title": "Order",
@@ -108,6 +210,10 @@
           "minLength": 3,
           "maxLength": 254
         },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
         "shippingAddress": {
           "type": "string",
           "minLength": 4,
@@ -123,14 +229,60 @@
           "minLength": 2,
           "maxLength": 24
         },
+        "deliverySpeed": {
+          "type": "string",
+          "enum": ["standard", "express"]
+        },
+        "deliveryNotes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "giftMessage": {
+          "type": "string",
+          "maxLength": 400
+        },
         "paymentMethod": {
           "type": "string",
-          "enum": ["card", "cod"]
+          "enum": ["card", "cod", "razorpay", "stripe"]
+        },
+        "paymentProvider": {
+          "type": "string",
+          "enum": ["razorpay", "stripe", "simulated", "cod"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["paid", "pending", "simulated"]
+        },
+        "razorpayOrderId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "razorpayPaymentId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "stripeSessionId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "cardLast4": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "promoCode": {
+          "type": "string",
+          "maxLength": 30
         },
         "subtotal": {
           "type": "number"
         },
+        "discount": {
+          "type": "number"
+        },
         "shippingFee": {
+          "type": "number"
+        },
+        "tax": {
           "type": "number"
         },
         "total": {
@@ -142,6 +294,26 @@
         "status": {
           "type": "string",
           "enum": ["confirmed"]
+        },
+        "fulfillmentStatus": {
+          "type": "string",
+          "enum": ["confirmed", "payment_verified", "preparing", "in_transit", "delivered", "cancelled", "return_requested", "returned"]
+        },
+        "trackingNumber": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "returnReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "returnRequestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
         },
         "createdAt": {
           "type": "string",
@@ -201,6 +373,10 @@
         "image": {
           "type": "string",
           "maxLength": 1000
+        },
+        "variantLabel": {
+          "type": "string",
+          "maxLength": 80
         }
       },
       "required": ["userId", "orderId", "productId", "title", "price", "quantity", "image"]
@@ -229,12 +405,93 @@
           "type": "string",
           "enum": ["bearer", "x-api-key", "query"]
         },
+        "useProxy": {
+          "type": "boolean"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["userId", "preset", "endpointUrl", "headerType", "updatedAt"]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Public customer rating and review for a catalog product (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reviewerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "rating": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "productId", "reviewerName", "rating", "comment", "createdAt"]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Storewide promotional code managed by the verified store admin.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["percent", "fixed", "freeship"]
+        },
+        "value": {
+          "type": "number"
+        },
+        "minSubtotal": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "type", "value", "minSubtotal", "description", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -242,9 +499,17 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile indexed by Firebase Auth UID."
     },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedAddress" },
+      "description": "Saved shipping address entries for faster repeat checkout."
+    },
     "/users/{userId}/cartItems/{itemId}": {
       "schema": { "$ref": "#/entities/CartItem" },
       "description": "Persisted shopping bag line items for an authenticated shopper."
+    },
+    "/users/{userId}/wishlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Persisted wishlist items for an authenticated shopper."
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
@@ -257,6 +522,14 @@
     "/users/{userId}/preferences/{prefId}": {
       "schema": { "$ref": "#/entities/ApiPreference" },
       "description": "Saved storefront catalog API configuration preferences."
+    },
+    "/productReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Public customer reviews and star ratings linked by productId."
+    },
+    "/promoCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/PromoCode" },
+      "description": "Storewide promo codes readable publicly and managed solely by the store admin."
     }
   }
 }
